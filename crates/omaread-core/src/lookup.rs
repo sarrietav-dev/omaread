@@ -66,7 +66,7 @@ pub fn default_providers() -> Vec<ProviderSpec> {
     let p = |name: &str, kind: &str, key: &str| ProviderSpec { name: name.into(), kind: kind.into(), key: key.into(), ..ProviderSpec::default() };
     vec![
         p("Dictionary", "builtin.wiktionary", "d"),
-        p("Etymology", "builtin.etymology", "e"),
+        p("Etymology", "builtin.etymology", "E"),
         p("Wikipedia", "builtin.wikipedia", "w"),
         ProviderSpec { pair: vec!["es".into(), "en".into()], ..p("Translate", "builtin.translate", "t") },
     ]
