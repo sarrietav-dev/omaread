@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn lookup_providers_default_and_override() {
-        assert_eq!(Config::parse("").unwrap().lookup.providers().len(), 3);
+        assert_eq!(Config::parse("").unwrap().lookup.providers().len(), 4);
         let c = Config::parse(
             "[[lookup.provider]]\nname = \"Local\"\nkind = \"command\"\nkey = \"D\"\ncommand = [\"sdcv\", \"-n\", \"{text}\"]\n",
         )

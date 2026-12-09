@@ -2,7 +2,7 @@
 //! anything you configure.
 //!
 //! Providers are data (`[[lookup.provider]]` in config.toml). Built-in kinds
-//! talk to Wiktionary, Wikipedia and Google Translate; `command` runs a
+//! talk to Wiktionary (definitions and etymology), Wikipedia and Google Translate; `command` runs a
 //! program (never through a shell) and `url` opens the browser.
 
 use std::io::Read;
@@ -19,7 +19,7 @@ const MAX_QUERY: usize = 2000;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProviderSpec {
     pub name: String,
-    /// `builtin.wiktionary`, `builtin.wikipedia`, `builtin.translate`, `command`, `url` or `llm`.
+    /// `builtin.wiktionary`, `builtin.etymology`, `builtin.wikipedia`, `builtin.translate`, `command`, `url` or `llm`.
     pub kind: String,
     /// The key that picks it, from a selection or the lookup card.
     pub key: String,
@@ -66,6 +66,7 @@ pub fn default_providers() -> Vec<ProviderSpec> {
     let p = |name: &str, kind: &str, key: &str| ProviderSpec { name: name.into(), kind: kind.into(), key: key.into(), ..ProviderSpec::default() };
     vec![
         p("Dictionary", "builtin.wiktionary", "d"),
+        p("Etymology", "builtin.etymology", "e"),
         p("Wikipedia", "builtin.wikipedia", "w"),
         ProviderSpec { pair: vec!["es".into(), "en".into()], ..p("Translate", "builtin.translate", "t") },
     ]
@@ -102,6 +103,7 @@ pub fn run_in(spec: &ProviderSpec, text: &str, lang: Option<&str>, ctx: &LookupC
     let lang = lang.map(primary_language);
     match spec.kind.as_str() {
         "builtin.wiktionary" => wiktionary(&text, lang.as_deref()),
+        "builtin.etymology" => etymology(&text, lang.as_deref()),
         "builtin.wikipedia" => {
             let lang = if spec.lang.is_empty() { lang.unwrap_or_else(|| "en".into()) } else { spec.lang.clone() };
             wikipedia(&text, &lang)
@@ -221,6 +223,83 @@ pub fn parse_wiktionary(json: &str, lang: Option<&str>) -> Option<LookupResult> 
             }
             out.push('\n');
         }
+    }
+    let body = out.trim_end().to_string();
+    (!body.is_empty()).then(|| LookupResult { body, ..Default::default() })
+}
+
+fn etymology(text: &str, lang: Option<&str>) -> Result<LookupResult, String> {
+    let word = text.trim_matches(|c: char| !c.is_alphanumeric());
+    let none = || format!("No etymology for “{word}”");
+    let fetch = |title: &str| {
+        get(
+            "https://en.wiktionary.org/w/api.php",
+            &[("action", "query"), ("prop", "extracts"), ("explaintext", "1"), ("redirects", "1"), ("titles", title), ("format", "json")],
+        )
+    };
+    let mut body = fetch(word)?.and_then(|j| page_extract(&j));
+    if body.is_none() && word.chars().next().is_some_and(char::is_uppercase) {
+        body = fetch(&word.to_lowercase())?.and_then(|j| page_extract(&j));
+    }
+    let mut result = body.and_then(|extract| parse_etymology(&extract, lang)).ok_or_else(none)?;
+    result.title = word.to_string();
+    result.url = Some(format!("https://en.wiktionary.org/wiki/{}", path_segment(word)));
+    Ok(result)
+}
+
+/// The plain text of the first page in a MediaWiki `prop=extracts` answer.
+fn page_extract(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.pointer("/query/pages")?.as_object()?.values().next()?.get("extract")?.as_str().map(String::from)
+}
+
+/// The language names Wiktionary uses, for the codes books tag themselves with.
+fn language_name(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "en" => "English",
+        "es" => "Spanish",
+        "fr" => "French",
+        "de" => "German",
+        "it" => "Italian",
+        "pt" => "Portuguese",
+        "ca" => "Catalan",
+        "nl" => "Dutch",
+        "la" => "Latin",
+        "ru" => "Russian",
+        _ => return None,
+    })
+}
+
+/// The "Etymology" sections of a Wiktionary page's plain text, for the
+/// book's language first, then English, then the rest (two languages at most).
+pub fn parse_etymology(extract: &str, lang: Option<&str>) -> Option<LookupResult> {
+    // (language, etymology paragraphs), in page order.
+    let mut languages: Vec<(String, Vec<String>)> = Vec::new();
+    let mut in_etymology = false;
+    for line in extract.lines() {
+        let heading = line.trim();
+        if let Some(name) = heading.strip_prefix("== ").and_then(|h| h.strip_suffix(" ==")) {
+            languages.push((name.trim().to_string(), Vec::new()));
+            in_etymology = false;
+        } else if heading.starts_with("===") {
+            let name = heading.trim_matches('=').trim();
+            in_etymology = !heading.starts_with("====") && name.starts_with("Etymology");
+        } else if in_etymology && !heading.is_empty() {
+            if let Some((_, paragraphs)) = languages.last_mut() {
+                paragraphs.push(heading.to_string());
+            }
+        }
+    }
+    languages.retain(|(_, paragraphs)| !paragraphs.is_empty());
+    let book = lang.and_then(language_name);
+    languages.sort_by_key(|(name, _)| (Some(name.as_str()) != book, name != "English"));
+    let mut out = String::new();
+    for (name, paragraphs) in languages.into_iter().take(2) {
+        out.push_str(&format!("{name}\n"));
+        for paragraph in paragraphs.iter().take(3) {
+            out.push_str(&format!("  {paragraph}\n"));
+        }
+        out.push('\n');
     }
     let body = out.trim_end().to_string();
     (!body.is_empty()).then(|| LookupResult { body, ..Default::default() })
@@ -430,6 +509,16 @@ mod tests {
         assert!(r.body.contains("A domesticated animal & pet."));
         assert!(r.body.contains("“The dog barked.”"));
         assert_eq!(parse_wiktionary("{}", None), None);
+    }
+
+    #[test]
+    fn etymology_sections_by_language() {
+        let extract = "\n== English ==\n\n\n=== Etymology ===\n\nFrom Serendip +\u{200e} -ity.\n\n\n=== Noun ===\nserendipity\n\n\n== Spanish ==\n\n\n=== Etymology 1 ===\nFrom Latin.\n\n=== Verb ===\nx\n\n=== Etymology 2 ===\nFrom Greek.\n\n\n== Ladino ==\n\n=== Noun ===\ny\n";
+        let r = parse_etymology(extract, Some("es")).unwrap();
+        assert!(r.body.starts_with("Spanish\n  From Latin.\n  From Greek.\n\nEnglish\n  From Serendip"), "{}", r.body);
+        assert!(!r.body.contains("Ladino"));
+        assert!(!r.body.contains("serendipity\n"));
+        assert_eq!(parse_etymology("\n== English ==\n\n=== Noun ===\nx\n", None), None);
     }
 
     #[test]
