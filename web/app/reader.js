@@ -360,9 +360,10 @@ const passageOf = range => {
 
 // Tell Rust about the selection in `doc` (section `index`), or that there
 // is none. The mouse and visual mode both end here.
-const reportSelection = (doc, index) => {
+const reportSelection = (doc, index, showCard = false) => {
     const sel = doc.getSelection()
-    if (!sel.rangeCount || sel.isCollapsed) {
+    const text = sel.toString()
+    if (!sel.rangeCount || sel.isCollapsed || !text.trim()) {
         if (selection) emit({ type: 'selection-cleared' })
         selection = null
         return false
@@ -372,7 +373,8 @@ const reportSelection = (doc, index) => {
     selection = { index, range, cfi }
     emit({
         type: 'selection',
-        text: sel.toString(),
+        show_card: showCard,
+        text,
         cfi,
         lang: langOf(range.commonAncestorContainer?.parentElement ?? range.commonAncestorContainer) ?? null,
         chapter: view.getProgressOf(index, range)?.tocItem?.label?.trim() ?? '',
@@ -627,10 +629,23 @@ const open = async file => {
         // otherwise grow the iframe that defines the vh (endless blank page).
         resolveDocumentViewportUnits(doc, innerWidth, innerHeight)
         markPublisherHeadings(doc, book.toc)
-        doc.addEventListener('pointerup', () => setTimeout(() => {
-            if (visual) return
-            reportSelection(doc, index)
-        }))
+        doc.addEventListener('pointerup', e => {
+            if (e.button !== 0) return
+            setTimeout(() => {
+                if (!visual) reportSelection(doc, index)
+            })
+        })
+        // Check before WebKit can select the word under a right-click.
+        doc.addEventListener('mousedown', e => {
+            if (visual || e.button !== 2) return
+            e.preventDefault()
+            const sel = doc.getSelection()
+            if (!sel.rangeCount || sel.isCollapsed) return
+            const inside = Array.from(sel.getRangeAt(0).getClientRects()).some(r =>
+                e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom)
+            if (inside) reportSelection(doc, index, true)
+        })
+        doc.addEventListener('contextmenu', e => e.preventDefault())
         doc.addEventListener('click', e => {
             if (visual || hints || e.target.closest?.('a[href]')) return
             const image = e.target.closest?.('img, svg')
@@ -652,6 +667,8 @@ const open = async file => {
         } else draw(Overlayer.highlight, { color: colorOf(annotation.color) })
     })
     view.addEventListener('show-annotation', ({ detail: { value, range } }) => {
+        // A drag ending over a highlight is still a text selection.
+        if (range.startContainer.ownerDocument.getSelection()?.isCollapsed === false) return
         emit({ type: 'annotation-click', cfi: value, rect: rectOf(range) })
     })
 
@@ -973,7 +990,7 @@ globalThis.omaread = {
         if (!visual) return
         const { doc, index } = visual
         visual = null
-        if (!reportSelection(doc, index)) visualReport()
+        if (!reportSelection(doc, index, true)) visualReport()
     },
     visualCancel() {
         visualSelection()?.removeAllRanges()

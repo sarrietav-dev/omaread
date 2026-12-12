@@ -758,7 +758,7 @@ impl Window {
             Context::Note
         } else if self.visual.get() {
             Context::Visual
-        } else if self.selection_bar.is_open() {
+        } else if self.focus.borrow().is_some() {
             Context::Selection
         } else {
             Context::Reader
@@ -1890,7 +1890,11 @@ impl Window {
             Some(a) => (a.note.as_str(), Some(a.color.as_str())),
             None => ("", None),
         };
-        self.show_card(note, color, existing.is_some(), selection.rect);
+        if selection.show_card {
+            self.show_card(note, color, existing.is_some(), selection.rect);
+        } else {
+            self.selection_bar.hide();
+        }
         self.focus.replace(Some(Focus::Text(selection)));
     }
 
@@ -2027,8 +2031,14 @@ impl Window {
         };
         self.last_color.replace(color.clone());
         // A note typed into the card is saved with the highlight.
-        let note = self.selection_bar.note();
         let focus = self.focus.take();
+        let note = if self.selection_bar.is_open() {
+            self.selection_bar.note()
+        } else if let Some(Focus::Text(s)) = &focus {
+            self.highlight_at(&s.cfi).map(|a| a.note).unwrap_or_default()
+        } else {
+            String::new()
+        };
         self.selection_bar.hide();
         match focus {
             Some(Focus::Text(s)) => {

@@ -109,6 +109,8 @@ pub enum Event {
 
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct Selection {
+    #[serde(default)]
+    pub show_card: bool,
     pub text: String,
     pub cfi: String,
     pub lang: Option<String>,

@@ -153,7 +153,7 @@ Reading
 | `/` | search the book (Alt+c case, Alt+w whole words, Alt+d accents) |
 | `n` / `N` | next / previous match (Esc clears) |
 | `:` | command palette: every command, fuzzy; also `:42%`, `:p 120`, `:ch 7`, `:export`, `:stats` |
-| select text | a card with colours, a note and `y` copy; `h` highlight, `1`–`5` color, `a` note, `d` dictionary, `E` etymology, `w` Wikipedia, `t` translate |
+| select text | right-click the selected text to open the card. Shortcuts work without the card: `y` copy, `h` highlight, `1`–`5` color, `a` note, `d` dictionary, `E` etymology, `w` Wikipedia, `t` translate |
 | `f` | label the links and images on the page; type a label to follow the link or open the image |
 | `v` | select from the keyboard: `w`/`b` words, `(`/`)` sentences, `{`/`}` paragraphs, `j`/`k` lines, `o` the other end; Enter opens the card, `y` copies, Esc cancels |
 | click a highlight | `a` note, `1`–`5` recolor, `h` remove, `x` delete |
