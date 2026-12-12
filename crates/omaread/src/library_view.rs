@@ -117,8 +117,27 @@ fn cover_texture(path: &Path) -> Option<gdk::Texture> {
     })
 }
 
+/// Normalize once per book rather than on every comparison and keystroke.
+struct GridBook {
+    book: Book,
+    title: String,
+    authors: Vec<String>,
+}
+
+fn grid_item(book: Book) -> BoxedAnyObject {
+    BoxedAnyObject::new(GridBook {
+        title: book.title.to_lowercase(),
+        authors: book.authors.iter().map(|a| a.to_lowercase()).collect(),
+        book,
+    })
+}
+
+fn grid_book(obj: &glib::Object) -> std::cell::Ref<'_, GridBook> {
+    obj.downcast_ref::<BoxedAnyObject>().expect("library items are books").borrow::<GridBook>()
+}
+
 fn book_of(obj: &glib::Object) -> std::cell::Ref<'_, Book> {
-    obj.downcast_ref::<BoxedAnyObject>().expect("library items are books").borrow::<Book>()
+    std::cell::Ref::map(grid_book(obj), |item| &item.book)
 }
 
 impl LibraryView {
@@ -142,11 +161,11 @@ impl LibraryView {
         let store = gio::ListStore::new::<BoxedAnyObject>();
         let filter = gtk::CustomFilter::new({
             let state = state.clone();
-            move |obj| matches(&book_of(obj), &state.borrow())
+            move |obj| matches(&grid_book(obj), &state.borrow())
         });
         let sorter = gtk::CustomSorter::new({
             let state = state.clone();
-            move |a, b| compare(&book_of(a), &book_of(b), state.borrow().sort).into()
+            move |a, b| compare(&grid_book(a), &grid_book(b), state.borrow().sort).into()
         });
         let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
         let sorted = gtk::SortListModel::new(Some(filtered), Some(sorter.clone()));
@@ -314,13 +333,12 @@ impl LibraryView {
         let selected = self.selected().map(|b| b.path);
         let first_load = self.store.n_items() == 0;
         books.sort_by(|a, b| a.path.cmp(&b.path));
-        let items: Vec<BoxedAnyObject> = books.iter().cloned().map(BoxedAnyObject::new).collect();
-        self.store.splice(0, self.store.n_items(), &items);
-
         if first_load && books.iter().any(Book::in_progress) {
             self.state.borrow_mut().shelf = Shelf::Reading;
         }
         self.rebuild_tree(&books);
+        let items: Vec<BoxedAnyObject> = books.into_iter().map(grid_item).collect();
+        self.store.splice(0, self.store.n_items(), &items);
         self.refilter();
         if let Some(path) = selected {
             self.select_path(&path);
@@ -332,7 +350,7 @@ impl LibraryView {
         for i in 0..self.store.n_items() {
             let Some(obj) = self.store.item(i) else { continue };
             if book_of(&obj).path == book.path {
-                self.store.splice(i, 1, &[BoxedAnyObject::new(book)]);
+                self.store.splice(i, 1, &[grid_item(book)]);
                 break;
             }
         }
@@ -549,21 +567,17 @@ impl LibraryView {
     fn refilter(&self) {
         self.filter.changed(gtk::FilterChange::Different);
         self.update_header();
-        self.render_continue();
+        let s = self.state.borrow();
+        self.continue_row.set_visible(s.shelf != Shelf::Reading && s.query.is_empty() && !self.continuing.borrow().is_empty());
     }
 
     /// The row of books in progress: on every shelf but Reading (which is
     /// that list already), and not while filtering.
-    fn render_continue(&self) {
-        let (show, books) = {
-            let s = self.state.borrow();
-            let show = s.shelf != Shelf::Reading && s.query.is_empty();
-            let mut books: Vec<Book> = if show { self.books().into_iter().filter(Book::in_progress).collect() } else { Vec::new() };
-            books.sort_by(|a, b| b.opened_at().cmp(&a.opened_at()));
-            books.truncate(6);
-            (show && !books.is_empty(), books)
-        };
-        if *self.continuing.borrow() == books && self.continue_row.is_visible() == show {
+    fn render_continue(&self, books: &[Book]) {
+        let mut reading: Vec<_> = books.iter().filter(|b| b.in_progress()).collect();
+        reading.sort_by_key(|b| std::cmp::Reverse(b.opened_at()));
+        let books: Vec<Book> = reading.into_iter().take(6).cloned().collect();
+        if *self.continuing.borrow() == books {
             return;
         }
         while let Some(child) = self.continue_items.first_child() {
@@ -573,7 +587,6 @@ impl LibraryView {
             self.continue_items.append(&self.continue_item(i, book));
         }
         self.continuing.replace(books);
-        self.continue_row.set_visible(show);
     }
 
     fn continue_item(&self, i: usize, book: &Book) -> gtk::Button {
@@ -611,19 +624,11 @@ impl LibraryView {
 
     /// Open the `n`-th book in progress (0 is the latest). False if there's none.
     pub fn resume(&self, n: usize) -> bool {
-        let book = {
-            let shown = self.continuing.borrow();
-            match shown.get(n) {
-                Some(b) => Some(b.clone()),
-                // On the Reading shelf the row is hidden; c still means the latest.
-                None if n == 0 => {
-                    let mut books: Vec<Book> = self.books().into_iter().filter(Book::in_progress).collect();
-                    books.sort_by(|a, b| b.opened_at().cmp(&a.opened_at()));
-                    books.into_iter().next()
-                }
-                None => None,
-            }
-        };
+        // On the Reading shelf the row is hidden; c still means the latest.
+        if n != 0 && !self.continue_row.is_visible() {
+            return false;
+        }
+        let book = self.continuing.borrow().get(n).cloned();
         match book {
             Some(book) => {
                 (self.on_open)(book);
@@ -677,6 +682,7 @@ impl LibraryView {
             s.reading = books.iter().filter(|b| b.in_progress()).count();
             s.total = books.len();
         }
+        self.render_continue(books);
         self.render_rail();
     }
 
@@ -780,7 +786,8 @@ fn folder_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| contract(path))
 }
 
-fn matches(book: &Book, s: &State) -> bool {
+fn matches(item: &GridBook, s: &State) -> bool {
+    let book = &item.book;
     // A filter searches the whole library, whatever shelf is open.
     let on_shelf = !s.query.is_empty() || match &s.shelf {
         Shelf::Reading => book.in_progress(),
@@ -794,27 +801,27 @@ fn matches(book: &Book, s: &State) -> bool {
         return true;
     }
     s.query.split_whitespace().all(|word| {
-        book.title.to_lowercase().contains(word) || book.authors.iter().any(|a| a.to_lowercase().contains(word))
+        item.title.contains(word) || item.authors.iter().any(|a| a.contains(word))
     })
 }
 
-fn compare(a: &Book, b: &Book, sort: Sort) -> std::cmp::Ordering {
-    let title = || natural_key(&a.title).cmp(&natural_key(&b.title));
+fn compare(left: &GridBook, right: &GridBook, sort: Sort) -> std::cmp::Ordering {
+    let title = || natural_key(&left.title).cmp(natural_key(&right.title));
+    let (a, b) = (&left.book, &right.book);
     match sort {
         Sort::Recent => b.opened_at().cmp(&a.opened_at()).then(b.added_at.cmp(&a.added_at)).then_with(title),
         Sort::Title => title(),
-        Sort::Author => a.authors.first().map(|s| s.to_lowercase()).cmp(&b.authors.first().map(|s| s.to_lowercase())).then_with(title),
+        Sort::Author => left.authors.first().cmp(&right.authors.first()).then_with(title),
         Sort::Progress => b.fraction().total_cmp(&a.fraction()).then_with(title),
         Sort::Added => b.added_at.cmp(&a.added_at).then_with(title),
     }
 }
 
 /// "The Go Programming Language" sorts under G.
-fn natural_key(title: &str) -> String {
-    let lower = title.to_lowercase();
+fn natural_key(lower: &str) -> &str {
     for article in ["the ", "a ", "an ", "el ", "la ", "los ", "las "] {
         if let Some(rest) = lower.strip_prefix(article) {
-            return rest.to_string();
+            return rest;
         }
     }
     lower

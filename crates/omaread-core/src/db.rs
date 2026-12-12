@@ -101,6 +101,13 @@ pub struct Db {
     conn: Connection,
 }
 
+pub(crate) struct Stamp {
+    pub size: i64,
+    pub mtime: i64,
+    pub identity: String,
+    pub cover: Option<String>,
+}
+
 /// A row of `books`, as the scanner writes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BookRow {
@@ -159,17 +166,15 @@ impl Db {
         Ok(Db { conn })
     }
 
-    /// `(path, size, mtime)` for every known book, to skip unchanged files.
-    pub fn stamps(&self) -> Result<Vec<(String, i64, i64)>, Error> {
-        let mut stmt = self.conn.prepare_cached("SELECT path, size, mtime FROM books")?;
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+    pub fn has_books(&self) -> Result<bool, Error> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM books)", [], |r| r.get(0))
     }
 
-    /// `(path, cover)` for every book with a cached thumbnail, to notice a
-    /// cache that was cleaned while the books stayed put.
-    pub fn cover_paths(&self) -> Result<Vec<(String, String)>, Error> {
-        let mut stmt = self.conn.prepare_cached("SELECT path, cover FROM books WHERE cover IS NOT NULL")?;
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    pub(crate) fn stamps(&self) -> Result<std::collections::HashMap<String, Stamp>, Error> {
+        let mut stmt = self.conn.prepare_cached("SELECT path, size, mtime, identity, cover FROM books")?;
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, Stamp { size: r.get(1)?, mtime: r.get(2)?, identity: r.get(3)?, cover: r.get(4)? }))
+        })?.collect()
     }
 
     pub fn books(&self) -> Result<Vec<BookRow>, Error> {

@@ -213,7 +213,7 @@ impl Window {
                 None
             }
         };
-        config.adopt_old_default(db.as_ref().is_some_and(|db| db.stamps().is_ok_and(|s| !s.is_empty())));
+        config.adopt_old_default(db.as_ref().is_some_and(|db| db.has_books().unwrap_or(false)));
 
         let window = adw::ApplicationWindow::builder()
             .application(app)

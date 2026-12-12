@@ -124,25 +124,34 @@ pub fn scan(db: &mut Db, roots: &[PathBuf], covers: &Path) -> Result<ScanReport,
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let known: HashMap<String, (i64, i64)> = db.stamps()?.into_iter().map(|(p, s, m)| (p, (s, m))).collect();
-    let present: HashSet<&str> = files.iter().filter_map(|f| f.path.to_str()).collect();
-    let removed: Vec<String> = known.keys().filter(|p| !present.contains(p.as_str())).cloned().collect();
-
-    // A cache cleaner can take the thumbnails while the books stay put. Those
-    // books read as unchanged, so re-read them too and draw their covers again.
-    let lost: HashSet<String> = db
-        .cover_paths()?
-        .into_iter()
-        .filter(|(_, cover)| !Path::new(cover).exists())
-        .map(|(path, _)| path)
-        .collect();
-
-    let changed: Vec<&Found> = files
-        .iter()
-        .filter(|f| {
-            f.path.to_str().is_some_and(|p| known.get(p) != Some(&(f.size, f.mtime)) || lost.contains(p))
-        })
-        .collect();
+    let mut known = db.stamps()?;
+    let mut changed = Vec::new();
+    let mut taken = HashMap::new();
+    let mut previous = None;
+    for file in &files {
+        let Some(path) = file.path.to_str() else { continue };
+        // Overlapping roots can yield the same file twice.
+        if previous == Some(path) {
+            continue;
+        }
+        previous = Some(path);
+        if let Some((path, stamp)) = known.remove_entry(path)
+            && (stamp.size, stamp.mtime) == (file.size, file.mtime)
+            // A cache cleaner can remove thumbnails while the books stay put.
+            && stamp.cover.as_ref().is_none_or(|cover| Path::new(cover).exists())
+        {
+            taken.insert(stamp.identity, (path, stamp.size));
+        } else {
+            changed.push(file);
+        }
+    }
+    let removed: Vec<String> = known.into_keys().collect();
+    if changed.is_empty() {
+        if !removed.is_empty() {
+            db.sync(&[], &removed)?;
+        }
+        return Ok(ScanReport { total: files.len(), removed: removed.len(), ..Default::default() });
+    }
 
     let _ = std::fs::create_dir_all(covers);
     let added_at = now();
@@ -151,12 +160,6 @@ pub fn scan(db: &mut Db, roots: &[PathBuf], covers: &Path) -> Result<ScanReport,
     // Two files claiming one identifier are either copies of one book (same
     // size: they share a reading position and show once) or different
     // editions from a careless publisher (the later one falls back to its hash).
-    let mut taken: HashMap<String, (String, i64)> = db
-        .books()?
-        .into_iter()
-        .filter(|b| !removed.contains(&b.path) && !rows.iter().any(|r| r.path == b.path))
-        .map(|b| (b.identity, (b.path, b.size)))
-        .collect();
     for row in &mut rows {
         if taken.get(&row.identity).is_some_and(|(path, size)| path != &row.path && *size != row.size) {
             row.identity = hash_identity(Path::new(&row.path)).unwrap_or_else(|| format!("p:{}", row.path));
@@ -451,7 +454,7 @@ mod tests {
         assert_eq!(books[0].title, "broken");
         assert!(books[0].error.is_some());
 
-        let second = scan(&mut db, &[dir.path().to_path_buf()], &covers).unwrap();
+        let second = scan(&mut db, &[dir.path().to_path_buf(), shelf.clone()], &covers).unwrap();
         assert_eq!(second.read, 0);
 
         std::fs::remove_file(shelf.join("broken.epub")).unwrap();
@@ -488,6 +491,32 @@ mod tests {
         zip.write_all(jpeg.get_ref()).unwrap();
         zip.finish().unwrap();
         path
+    }
+
+    #[test]
+    fn a_changed_edition_keeps_the_original_books_identity_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = write_book_with_cover(dir.path());
+        let roots = [dir.path().to_path_buf()];
+        let covers = dir.path().join("covers");
+        let mut db = Db::in_memory().unwrap();
+        scan(&mut db, &roots, &covers).unwrap();
+        let identity = load(&db).unwrap()[0].identity.clone();
+
+        let mut bytes = std::fs::read(&original).unwrap();
+        bytes.push(0);
+        std::fs::write(dir.path().join("edition.epub"), &bytes).unwrap();
+        assert_eq!(scan(&mut db, &roots, &covers).unwrap().read, 1);
+        let books = load(&db).unwrap();
+        assert_eq!(books.len(), 2);
+        assert!(books.iter().any(|b| b.path == original && b.identity == identity));
+
+        std::fs::remove_file(original).unwrap();
+        bytes.push(0);
+        std::fs::write(dir.path().join("edition.epub"), bytes).unwrap();
+        let report = scan(&mut db, &roots, &covers).unwrap();
+        assert_eq!((report.read, report.removed), (1, 1));
+        assert_eq!(load(&db).unwrap()[0].identity, identity);
     }
 
     #[test]

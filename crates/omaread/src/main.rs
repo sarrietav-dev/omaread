@@ -226,7 +226,7 @@ fn lookup(args: &[String]) -> glib::ExitCode {
 /// built from it (else a first scan with no folders would empty it).
 fn library_folders(db: &omaread_core::db::Db) -> Vec<std::path::PathBuf> {
     let mut config = omaread_core::config::Config::load();
-    config.adopt_old_default(db.stamps().is_ok_and(|s| !s.is_empty()));
+    config.adopt_old_default(db.has_books().unwrap_or(false));
     config.library_folders()
 }
 
